@@ -79,6 +79,12 @@ fn audit(h: &Harness<'_, LightcraftApp>, place: &str) -> Vec<String> {
 }
 
 #[test]
+fn reference_empty_state_paints_with_bundled_fonts() {
+    let h = harness(ViewMode::Reference, RightPanel::None);
+    assert!(audit(&h, "Reference").is_empty());
+}
+
+#[test]
 fn every_interactive_node_has_a_name_in_every_view_and_tool() {
     let mut problems = Vec::new();
     for view in [ViewMode::PhotoGrid, ViewMode::SquareGrid, ViewMode::Detail, ViewMode::Compare, ViewMode::Survey, ViewMode::Reference] {
