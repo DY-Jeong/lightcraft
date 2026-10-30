@@ -1,7 +1,7 @@
 use super::widgets::{check, choices, heading, hint, row};
 #[cfg(not(target_arch = "wasm32"))]
 use super::widgets::{label_width, path_label};
-use super::*;
+use super::{CACHE_SIZES, LABEL_W, LightcraftApp, PREVIEW_LIMITS, RichText, Tokens, Value, json, register};
 
 // --------------------------------------------------------------------------------- Performance
 
@@ -122,7 +122,7 @@ fn smart_previews(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             t,
             &crate::i18n::tr_format!(
                 "{count} smart preview{} · {:.1} MB",
-                crate::i18n::english_ending(if count == 1 { "" } else { "s" }),
+                crate::i18n::plural_s(usize::try_from(count).unwrap_or(usize::MAX)),
                 bytes as f64 / 1048576.0,
                 count = count
             ),

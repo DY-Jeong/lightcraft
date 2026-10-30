@@ -1,7 +1,9 @@
 use super::fs::file_modified;
 use super::fs::{quick_image_srgb, raf_preview_extent, read_prefix, read_prefix_at};
 use super::probe::{ext_upper, meta_of, probe_bytes_with_hash};
-use super::*;
+#[cfg(test)]
+use super::probe_bytes;
+use super::{Arc, FileProbe, Filter, MediaKind, Orientation, PreviewLoader, ProbeInfo, Rgb32f, SourceInfo, fit};
 
 /// Orientation for an embedded preview: its own EXIF orientation when it has one, else the raw file's.
 pub(super) fn preview_orientation(raw_bytes: &[u8], jpeg_orientation: u16) -> Orientation {
