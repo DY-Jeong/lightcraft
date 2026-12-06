@@ -25,7 +25,7 @@ fn stand_in_image(bytes: &[u8], covering: Option<usize>) -> Option<std::borrow::
     if let Some(jpeg) = jpeg {
         return Some(std::borrow::Cow::Owned(jpeg));
     }
-    let undecodable = lightcraft_raw::probe(bytes).is_some_and(|f| !f.is_supported());
+    let undecodable = lightcraft_raw::probe(bytes).is_some_and(|f| !lightcraft_raw::is_supported(f));
     (undecodable && lightcraft_codecs::sniff(bytes).is_some_and(|f| f == lightcraft_codecs::Format::Tiff))
         .then_some(std::borrow::Cow::Borrowed(bytes))
 }
@@ -37,7 +37,11 @@ pub(crate) fn decode_raw_preview(
     opts: lightcraft_codecs::DecodeOptions,
     covering: Option<usize>,
 ) -> Option<lightcraft_codecs::Decoded> {
-    let jpeg = stand_in_image(bytes, covering)?;
+    decode_stand_in(bytes, &stand_in_image(bytes, covering)?, opts)
+}
+
+/// [`decode_raw_preview`] of the stand-in `jpeg` already found in the raw file `bytes` (by [`stand_in_image`]).
+fn decode_stand_in(bytes: &[u8], jpeg: &[u8], opts: lightcraft_codecs::DecodeOptions) -> Option<lightcraft_codecs::Decoded> {
     // the colour space is a property of the JPEG; a TIFF stand-in (the file itself, or a Hasselblad RGB preview
     // wrapped as a TIFF) and a JPEG XL preview are read by their own decoders
     let is_jpeg = jpeg.starts_with(&[0xff, 0xd8]);
@@ -46,10 +50,11 @@ pub(crate) fn decode_raw_preview(
             let space = match space {
                 lightcraft_raw::PreviewColorSpace::Srgb => lightcraft_codecs::NamedSpace::Srgb,
                 lightcraft_raw::PreviewColorSpace::AdobeRgb => lightcraft_codecs::NamedSpace::AdobeRgb,
+                lightcraft_raw::PreviewColorSpace::ProPhoto => lightcraft_codecs::NamedSpace::ProPhoto,
             };
-            lightcraft_codecs::decode_jpeg_with_fallback(&jpeg, opts, space).ok()
+            lightcraft_codecs::decode_jpeg_with_fallback(jpeg, opts, space).ok()
         }
-        None => lightcraft_codecs::decode(&jpeg, opts).ok(),
+        None => lightcraft_codecs::decode(jpeg, opts).ok(),
     }
 }
 
@@ -84,7 +89,18 @@ pub fn load_embedded_preview(bytes: &[u8], max_edge: usize) -> Option<(Rgb32f, S
 /// loupe and grid show it until the raw itself has been developed ([`crate::media::QuickJob`]). The smallest
 /// embedded JPEG that covers `max_edge` is decoded, not the largest.
 pub fn embedded_preview_srgb(bytes: &[u8], max_edge: usize) -> Option<lightcraft_raster::Rgba8> {
-    let mut d = decode_raw_preview(bytes, fit_box(max_edge), Some(max_edge))?;
+    // a plain sRGB camera JPEG straight to 8-bit, as the quick path decodes it (PERF-CULL-3), so
+    // both paths give the same picture; anything else takes the general decode
+    let edge = u32::try_from(max_edge).unwrap_or(u32::MAX);
+    // (found once: the general decode below takes the same stand-in when the fast path declines)
+    let jpeg = stand_in_image(bytes, Some(max_edge))?;
+    if lightcraft_raw::embedded_preview_color_space(bytes) != Some(lightcraft_raw::PreviewColorSpace::AdobeRgb)
+        && matches!(jpeg, std::borrow::Cow::Owned(_))
+        && let Ok(Some((image, orientation))) = lightcraft_codecs::decode_jpeg_srgb8_fit(&jpeg, edge, edge)
+    {
+        return Some(image.oriented(preview_orientation(bytes, orientation)));
+    }
+    let mut d = decode_stand_in(bytes, &jpeg, fit_box(max_edge))?;
     if d.image.width.max(d.image.height) > max_edge {
         d.image = fit(&d.image, max_edge, max_edge, Filter::Box);
         d.alpha = None;
@@ -106,8 +122,11 @@ pub fn fs_review_probe() -> FileProbe {
     Arc::new(|path| {
         use std::io::Read;
         const PREFIX: u64 = 256 * 1024;
-        let mut file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut file = crate::read_file::open_for_read(path).map_err(|e| format!("{path}: {e}"))?;
         let before = file.metadata().map_err(|e| e.to_string())?;
+        if !before.is_file() || before.len() > crate::read_file::MAX_MEDIA_BYTES {
+            return Err(format!("{path}: not a regular file within the media byte limit"));
+        }
         let _held = (!crate::memory::is_import()).then(|| crate::memory::import_gate().acquire(PREFIX as usize));
         let mut bytes = Vec::new();
         file.by_ref().take(PREFIX).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -174,13 +193,21 @@ pub fn fs_review_probe() -> FileProbe {
 /// variants and small files use the exact whole-file probe. No partial hash reaches the catalog.
 pub fn fs_header_probe() -> FileProbe {
     Arc::new(|path| {
-        let mut file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
-        let total = file.metadata().map_err(|e| format!("{path}: {e}"))?.len();
+        let mut file = crate::read_file::open_for_read(path).map_err(|e| format!("{path}: {e}"))?;
+        let metadata = file.metadata().map_err(|e| format!("{path}: {e}"))?;
+        if !metadata.is_file() || metadata.len() > crate::read_file::MAX_MEDIA_BYTES {
+            return Err(format!("{path}: not a regular file within the media byte limit"));
+        }
+        let total = metadata.len();
         let weight = usize::try_from(total).unwrap_or(usize::MAX).saturating_mul(3);
         let _permit = (!crate::memory::is_import()).then(|| crate::memory::import_gate().acquire(weight));
         let mut info = match read_header_probe(&mut file, path, total)? {
             Some((info, _)) => info,
-            None => probe_bytes_with_hash(path, &std::fs::read(path).map_err(|e| format!("{path}: {e}"))?, false)?,
+            None => probe_bytes_with_hash(
+                path,
+                &crate::read_file::read_regular(path, crate::read_file::MAX_MEDIA_BYTES).map_err(|e| format!("{path}: {e}"))?,
+                false,
+            )?,
         };
         info.file_modified = file_modified(path);
         info.source_modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());

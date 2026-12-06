@@ -107,7 +107,7 @@ pub struct WorkGate {
 }
 
 struct GateState {
-    bytes: usize,
+    bytes: u128,
     limit: usize,
     next: u64,
     queue: std::collections::VecDeque<u64>,
@@ -122,7 +122,7 @@ impl GateState {
     }
 
     fn ready(&self, ticket: u64, bytes: usize) -> bool {
-        self.queue.front() == Some(&ticket) && (self.bytes == 0 || self.bytes.saturating_add(bytes) <= self.limit)
+        self.queue.front() == Some(&ticket) && (self.bytes == 0 || self.bytes.saturating_add(bytes as u128) <= self.limit as u128)
     }
 }
 
@@ -148,7 +148,7 @@ impl WorkGate {
 
     pub fn usage(&self) -> (usize, usize) {
         let g = self.lock();
-        (g.bytes, g.limit)
+        (usize::try_from(g.bytes).unwrap_or(usize::MAX), g.limit)
     }
 
     pub fn waiting(&self) -> usize {
@@ -164,7 +164,7 @@ impl WorkGate {
             g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         g.queue.pop_front();
-        g.bytes = g.bytes.saturating_add(bytes);
+        g.bytes = g.bytes.saturating_add(bytes as u128);
         self.cv.notify_all();
         Permit { gate: self, bytes }
     }
@@ -190,7 +190,7 @@ impl WorkGate {
         if started.elapsed().as_secs() >= 1 {
             log::debug!("import memory: waited {:?} for {bytes} bytes", started.elapsed());
         }
-        g.bytes = g.bytes.saturating_add(bytes);
+        g.bytes = g.bytes.saturating_add(bytes as u128);
         self.cv.notify_all();
         Some(Permit { gate: self, bytes })
     }
@@ -198,7 +198,7 @@ impl WorkGate {
     /// Interactive decodes keep their nonblocking path, including nested Rayon face work.
     pub fn acquire_urgent(&self, bytes: usize) -> Permit<'_> {
         let mut g = self.lock();
-        g.bytes = g.bytes.saturating_add(bytes);
+        g.bytes = g.bytes.saturating_add(bytes as u128);
         Permit { gate: self, bytes }
     }
 }
@@ -206,7 +206,7 @@ impl WorkGate {
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut g = self.gate.lock();
-        g.bytes = g.bytes.saturating_sub(self.bytes);
+        g.bytes = g.bytes.saturating_sub(self.bytes as u128);
         drop(g);
         self.gate.cv.notify_all();
     }

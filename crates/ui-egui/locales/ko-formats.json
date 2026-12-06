@@ -297,5 +297,8 @@
   "Already in “{}”": "이미 “{}”에 있음",
   "Move {n} photo{} to “{}”": "사진 {n}장{}을 “{}”(으)로 이동",
   "Move {n} photo{} to “{}”?": "사진 {n}장{}을 “{}”(으)로 이동하시겠습니까?",
-  "Moved {n} photo{} to “{}”. Edit → Undo moves them back.": "사진 {n}장{}을 “{}”(으)로 이동했습니다. 편집 → 실행 취소로 되돌릴 수 있습니다."
+  "Moved {n} photo{} to “{}”. Edit → Undo moves them back.": "사진 {n}장{}을 “{}”(으)로 이동했습니다. 편집 → 실행 취소로 되돌릴 수 있습니다.",
+  "Bring photos in with File › Import Photos… ({keys}).": "파일 › 사진 가져오기… ({keys})에서 사진을 추가하세요.",
+  "View › Detail View ({keys}).": "보기 › 상세 보기 ({keys}).",
+  "File › Export… · File › Print… ({keys}).": "파일 › 내보내기… · 파일 › 인쇄… ({keys})."
 }

@@ -2,6 +2,7 @@ use super::load::{load_vec, load_vec_pair, load_vec_reduced};
 use super::preview::{fit_box, fs_preview_loader, fs_review_probe, preview_orientation};
 use super::probe::probe_bytes;
 use super::{Arc, DenoiseSpec, FileLoader, FileProbe, Filter, PairLoader, ProbeInfo, ReducedLoader, fit};
+use crate::media::RawDecode;
 
 /// The file's first [`lightcraft_raw::PREVIEW_PREFIX`] bytes (or the whole file when it is shorter),
 /// which is what every format [`lightcraft_raw::bounded_preview`] covers keeps its pointer in.
@@ -37,6 +38,12 @@ pub(super) fn raf_preview_extent(prefix: &[u8]) -> Option<u64> {
 /// `adobe_rgb`: the container declares the preview Adobe RGB ([`PreviewRead::adobe_rgb`]), applied
 /// as [`decode_raw_preview`] applies it. `None` when the bytes are not a decodable image.
 pub(super) fn quick_image_srgb(header: &[u8], window: &[u8], adobe_rgb: bool, max_edge: usize) -> Option<lightcraft_raster::Rgba8> {
+    // a plain sRGB camera JPEG (nearly all of them) straight to 8-bit (PERF-CULL-3: 45 MP preview
+    // of an EOS R5 C fitted to 2560 px, 194 → ~110 ms); anything else takes the general decode
+    let edge = u32::try_from(max_edge).unwrap_or(u32::MAX);
+    if !adobe_rgb && let Ok(Some((image, orientation))) = lightcraft_codecs::decode_jpeg_srgb8_fit(window, edge, edge) {
+        return Some(image.oriented(preview_orientation(header, orientation)));
+    }
     let decoded = if adobe_rgb && window.starts_with(&[0xff, 0xd8]) {
         lightcraft_codecs::decode_jpeg_with_fallback(window, fit_box(max_edge), lightcraft_codecs::NamedSpace::AdobeRgb)
     } else {
@@ -54,14 +61,14 @@ pub(super) fn quick_image_srgb(header: &[u8], window: &[u8], adobe_rgb: bool, ma
 /// The filesystem-backed [`PairLoader`]: the file is read and decoded once, and developed as usual and from the photo's
 /// denoised picture. It holds two pictures at once, so it counts for more at the memory gate than a plain load.
 pub fn fs_pair_loader() -> PairLoader {
-    Arc::new(|path: &str, max_edge: usize, spec: &DenoiseSpec| {
+    Arc::new(|path: &str, max_edge: usize, spec: &DenoiseSpec, with: RawDecode<'_>| {
         let len = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
         let weight = len * if max_edge <= crate::media::SourceLevel::Thumb.max_edge() { 4 } else { 10 };
         let gate = crate::memory::work_gate();
         let _permit =
             (!crate::memory::is_import()).then(|| if crate::memory::is_background() { gate.acquire(weight) } else { gate.acquire_urgent(weight) });
-        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-        let r = load_vec_pair(bytes, max_edge, spec);
+        let bytes = crate::read_file::read_regular(path, crate::read_file::MAX_MEDIA_BYTES).map_err(|e| format!("{path}: {e}"))?;
+        let r = load_vec_pair(bytes, max_edge, spec, with);
         crate::memory::release();
         r
     })
@@ -76,14 +83,19 @@ pub fn fs_pair_loader() -> PairLoader {
 /// yields to them. Import probes and review thumbnails use independent
 /// [`crate::memory::import_gate`] reservations; nested hooks do not acquire a second permit.
 pub fn fs_hooks() -> (FileLoader, FileProbe) {
-    let loader: FileLoader = Arc::new(|path: &str, max_edge: usize| fs_load(path, max_edge, |bytes| load_vec(bytes, max_edge)));
+    let loader: FileLoader =
+        Arc::new(|path: &str, max_edge: usize, with: RawDecode<'_>| fs_load(path, max_edge, |bytes| load_vec(bytes, max_edge, with)));
     let probe: FileProbe = Arc::new(|path: &str| {
-        let len = std::fs::metadata(path).map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX)).unwrap_or(0);
+        // one open, then everything from the open file: its size and modification time are not
+        // round trips of their own (on a network share each of them is one)
+        let file = crate::read_file::open_for_read(path).map_err(|e| format!("{path}: {e}"))?;
+        let meta = file.metadata().ok();
+        let len = meta.as_ref().map_or(0, |m| usize::try_from(m.len()).unwrap_or(usize::MAX));
         let _permit = (!crate::memory::is_import()).then(|| crate::memory::import_gate().acquire(len));
-        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let bytes = crate::read_file::read_open(file, crate::read_file::MAX_MEDIA_BYTES).map_err(|e| format!("{path}: {e}"))?;
         let mut info = probe_bytes(path, &bytes)?;
-        info.file_modified = file_modified(path);
-        info.source_modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        info.file_modified = meta.as_ref().and_then(modified_iso);
+        info.source_modified = meta.as_ref().and_then(|m| m.modified().ok());
         Ok(info)
     });
     (loader, probe)
@@ -91,7 +103,7 @@ pub fn fs_hooks() -> (FileLoader, FileProbe) {
 
 /// The filesystem [`ReducedLoader`]: [`load_vec_reduced`] of the file, gated like [`fs_hooks`]' loader.
 pub fn fs_reduced_loader() -> ReducedLoader {
-    Arc::new(|path: &str, max_edge: usize| fs_load(path, max_edge, |bytes| load_vec_reduced(bytes, max_edge)))
+    Arc::new(|path: &str, max_edge: usize, with: RawDecode<'_>| fs_load(path, max_edge, |bytes| load_vec_reduced(bytes, max_edge, with)))
 }
 
 /// Read `path` and `load` it, waiting on [`crate::memory::work_gate`] as [`fs_hooks`] explains.
@@ -101,7 +113,7 @@ fn fs_load<T>(path: &str, max_edge: usize, load: impl FnOnce(Vec<u8>) -> Result<
     let gate = crate::memory::work_gate();
     let _permit =
         (!crate::memory::is_import()).then(|| if crate::memory::is_background() { gate.acquire(weight) } else { gate.acquire_urgent(weight) });
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = crate::read_file::read_regular(path, crate::read_file::MAX_MEDIA_BYTES).map_err(|e| format!("{path}: {e}"))?;
     let r = load(bytes);
     // the file, the samples and the intermediate images are gone: give their pages back
     crate::memory::release();
@@ -125,7 +137,7 @@ pub type FileHasher = Arc<dyn Fn(&str, &std::sync::atomic::AtomicBool) -> Result
 
 pub(crate) fn hash_import_file(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Result<String, String> {
     use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut file = crate::read_file::open_for_read(path).map_err(|e| format!("{path}: {e}"))?;
     let before = file.metadata().map_err(|e| e.to_string())?;
     let mut hash = lightcraft_preview::Hasher128::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -217,7 +229,7 @@ fn fs_stager() -> FileStager {
         use std::sync::atomic::Ordering::Relaxed;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-        let mut src = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut src = crate::read_file::open_for_read(path).map_err(|e| format!("{path}: {e}"))?;
         let before = src.metadata().map_err(|e| e.to_string())?;
         let (stage, mut dst) = loop {
             if cancel.load(Relaxed) {
@@ -265,10 +277,11 @@ fn fs_stager() -> FileStager {
                         return Err(format!("{path}: the copy differs from the original"));
                     }
                     info.content_hash = Some(verified);
+                    info.deferred_hash = false;
                     info
                 }
                 None => {
-                    let bytes = std::fs::read(&stage.path).map_err(|e| e.to_string())?;
+                    let bytes = crate::read_file::read_regular(&stage.path, crate::read_file::MAX_MEDIA_BYTES).map_err(|e| e.to_string())?;
                     let info = probe_bytes(path, &bytes)?;
                     if info.content_hash.as_deref() != Some(expected.as_str()) {
                         return Err(format!("{path}: the copy differs from the original"));
@@ -285,9 +298,7 @@ fn fs_stager() -> FileStager {
 /// `path`'s modification time as ISO 8601 (see [`ProbeInfo::file_modified`]); `None` when the
 /// filesystem doesn't say or the time is before 1970.
 pub(super) fn file_modified(path: &str) -> Option<String> {
-    let t = std::fs::metadata(path).ok()?.modified().ok()?;
-    let secs = i64::try_from(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()).ok()?;
-    Some(crate::import::civil(secs))
+    modified_iso(&std::fs::metadata(path).ok()?)
 }
 
 impl crate::Session {
@@ -309,4 +320,12 @@ impl crate::Session {
         }
         self
     }
+}
+
+/// The modification time in `meta` as ISO 8601 (see [`ProbeInfo::file_modified`]); `None` when the
+/// filesystem doesn't say or the time is before 1970.
+fn modified_iso(meta: &std::fs::Metadata) -> Option<String> {
+    let t = meta.modified().ok()?;
+    let secs = i64::try_from(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    Some(crate::import::civil(secs))
 }
