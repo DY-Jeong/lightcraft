@@ -1,6 +1,6 @@
-use super::files::{Seen, expand, expand_report, is_supported, probe_all_with_budget, reusable_probes};
+use super::files::{BrowsedFile, Seen, browsed_files_changed, expand, expand_report_knowing, is_supported, probe_all_with_budget, reusable_probes};
 use super::types::ImportCandidate;
-use super::{HashMap, MediaKind, Path, PathBuf, PhotoId, ProbeInfo, Session, Source};
+use super::{HashMap, ListedFolders, MediaKind, Path, PathBuf, PhotoId, ProbeInfo, Session, Source};
 
 fn is_raw_extension(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
@@ -44,12 +44,14 @@ pub struct ScanInput {
     /// ([`library_hashes`]), on the scan's thread.
     library: std::sync::Arc<lightcraft_catalog::Catalog>,
     cache: HashMap<String, ProbeInfo>,
+    /// The folders the scan listed, for the import that follows.
+    listed: ListedFolders,
 }
 
 /// The library's photos of `files`: path → (photo, its summary as a candidate that is there
 /// already). One pass over the library, and a record only for a file that was found: a folder of
 /// a hundred files in a library of millions costs a hundred records.
-pub(super) fn library_files(library: &lightcraft_catalog::Catalog, files: &[String]) -> HashMap<PathBuf, (PhotoId, ImportCandidate)> {
+pub(super) fn library_files(library: &lightcraft_catalog::Catalog, files: &[String]) -> HashMap<PathBuf, (PhotoId, ImportCandidate, Option<String>)> {
     let found: std::collections::HashSet<&Path> = files.iter().map(Path::new).collect();
     let mut by_path = HashMap::new();
     if found.is_empty() {
@@ -67,18 +69,21 @@ pub(super) fn library_files(library: &lightcraft_catalog::Catalog, files: &[Stri
                 height: p.height,
                 file_size: p.file_size,
                 captured: p.captured.clone(),
-                duplicate: Some("path".into()),
+                // a file that was only browsed (Local) is not in the library: importing it promotes it
+                // (a trashed browse record still counts as the path's)
+                duplicate: (!p.local || p.deleted).then(|| "path".into()),
                 existing: Some(p.id.0),
+                local: p.local && !p.deleted,
                 ..Default::default()
             };
-            by_path.insert(PathBuf::from(path), (p.id, c));
+            by_path.insert(PathBuf::from(path), (p.id, c, p.content_hash.clone()));
         }
     }
     by_path
 }
 
 /// Which photo of the library has each of the contents `hashes` (the later one where several
-/// have it). One pass over the library, and an entry only for a content that was asked about.
+/// have it; a copy that was only browsed in Local isn't in the library). One pass over the library, and an entry only for a content that was asked about.
 pub(super) fn library_hashes<'a>(library: &lightcraft_catalog::Catalog, hashes: impl Iterator<Item = &'a str>) -> HashMap<String, PhotoId> {
     let wanted: std::collections::HashSet<&str> = hashes.collect();
     let mut by_hash = HashMap::new();
@@ -86,7 +91,8 @@ pub(super) fn library_hashes<'a>(library: &lightcraft_catalog::Catalog, hashes: 
         return by_hash;
     }
     for p in library.photos() {
-        if let Some(h) = &p.content_hash
+        if !p.local
+            && let Some(h) = &p.content_hash
             && wanted.contains(h.as_str())
         {
             by_hash.insert(h.clone(), p.id);
@@ -115,6 +121,8 @@ pub struct ScanOutput {
     pub unreadable: usize,
     /// Files inside the folders that are not a supported photo type (XMP sidecars not counted).
     pub unsupported: usize,
+    /// The folders the scan listed (kept with the probes, for the import that follows).
+    pub listed: ListedFolders,
 }
 
 impl ScanInput {
@@ -123,23 +131,29 @@ impl ScanInput {
         // (no table of the library here: this is the session's thread, and the library may hold
         // millions of photos. The scan looks up what it finds)
         let library = std::sync::Arc::new(s.catalog.clone());
-        let input = ScanInput { probe: s.media.file_probe.clone(), review: false, skip, library, cache: std::mem::take(&mut s.import_probes) };
+        let input = ScanInput {
+            probe: s.media.file_probe.clone(),
+            review: false,
+            skip,
+            library,
+            cache: std::mem::take(&mut s.import_probes),
+            listed: ListedFolders::default(),
+        };
         (input, paths.to_vec())
     }
 
     /// The interactive review can defer full-file hashing until selected files are imported.
     /// Exact scans (CLI/MCP importPreview and folder synchronization) keep using `new`.
+    /// Without a bounded header hook, the provider keeps that same exact-scan path.
     pub fn review(s: &mut Session, paths: &[String]) -> (Self, Vec<String>) {
         let (mut input, paths) = Self::new(s, paths);
-        input.probe = s.media.file_header_probe.clone().or(input.probe);
-        input.probe = input.probe.map(|probe| {
-            std::sync::Arc::new(move |path: &str| {
-                probe(path).map(|mut info| {
-                    info.deferred_hash = info.content_hash.is_none();
-                    info
-                })
-            }) as crate::media::FileProbe
-        });
+        let Some(probe) = s.media.file_header_probe.clone() else { return (input, paths) };
+        input.probe = Some(std::sync::Arc::new(move |path: &str| {
+            probe(path).map(|mut info| {
+                info.deferred_hash = info.content_hash.is_none();
+                info
+            })
+        }));
         input.review = true;
         (input, paths)
     }
@@ -352,8 +366,21 @@ pub fn scan_report(s: &mut Session, paths: &[String]) -> ScanOutput {
 
 /// [`scan`] without the session, so it can run on a worker thread. Stops early (returning what it
 /// has) when `progress.cancel` is set.
-pub fn scan_with(input: ScanInput, paths: &[String], progress: &ScanProgress) -> ScanOutput {
-    let expansion = expand_report(paths, input.skip.as_deref(), crate::walk::Limits::default());
+pub fn scan_with(mut input: ScanInput, paths: &[String], progress: &ScanProgress) -> ScanOutput {
+    let listed = &mut input.listed;
+    let expansion = expand_report_knowing(
+        paths,
+        input.skip.as_deref(),
+        crate::walk::Limits::default(),
+        // (always `true`: nothing here stops the walk. `progress.cancel` is read only once it is over, in
+        // `scan_files`, which stops the probing and returns what it has)
+        Some(&mut |dir, names, complete, modified| {
+            listed.note(dir, names, complete, modified);
+            true
+        }),
+        true,
+        &|_| false,
+    );
     let mut out = scan_files(input, expansion.files, progress);
     out.truncated = expansion.truncated;
     out.unreadable = expansion.unreadable;
@@ -363,31 +390,49 @@ pub fn scan_with(input: ScanInput, paths: &[String], progress: &ScanProgress) ->
 
 /// Incremental review results. Exact scans keep their existing complete-result API.
 pub enum ReviewEvent {
-    Listed(Vec<ImportCandidate>),
+    Listed(Vec<ImportCandidate>, Box<ListedFolders>),
     Inspected(Box<(ImportCandidate, Option<ProbeInfo>)>),
-    Complete(ScanOutput),
+    Complete(Box<ScanOutput>),
 }
 
 /// List first, then report headers as they finish. The emitter may discard intermediate
 /// inspection events under backpressure: Complete carries the authoritative final state.
 pub fn review_with(mut input: ScanInput, paths: &[String], progress: &ScanProgress, emit: impl Fn(ReviewEvent) + Send + Sync + 'static) {
-    let expansion = expand_report(paths, input.skip.as_deref(), crate::walk::Limits::default());
+    // A provider without a bounded header probe keeps the exact upstream scan: its activity
+    // row remains available for cancellation until the complete result opens the review.
+    if !input.review {
+        emit(ReviewEvent::Complete(Box::new(scan_with(input, paths, progress))));
+        return;
+    }
+    let listed = &mut input.listed;
+    let expansion = expand_report_knowing(
+        paths,
+        input.skip.as_deref(),
+        crate::walk::Limits::default(),
+        Some(&mut |dir, names, complete, modified| {
+            listed.note(dir, names, complete, modified);
+            true
+        }),
+        true,
+        &|_| false,
+    );
     let files = expansion.files;
     if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        emit(ReviewEvent::Complete(ScanOutput {
+        emit(ReviewEvent::Complete(Box::new(ScanOutput {
             probes: input.take_probes(),
             candidates: Vec::new(),
             truncated: expansion.truncated,
             unreadable: expansion.unreadable,
             unsupported: expansion.unsupported,
-        }));
+            listed: std::mem::take(&mut input.listed),
+        })));
         return;
     }
     let by_path = library_files(&input.library, &files);
     let candidates = files
         .iter()
         .map(|path| {
-            by_path.get(Path::new(path)).map(|(_, c)| c.clone()).unwrap_or_else(|| ImportCandidate {
+            by_path.get(Path::new(path)).map(|(_, c, _)| c.clone()).unwrap_or_else(|| ImportCandidate {
                 path: path.clone(),
                 name: Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string(),
                 format: Path::new(path).extension().unwrap_or_default().to_string_lossy().to_uppercase(),
@@ -398,7 +443,7 @@ pub fn review_with(mut input: ScanInput, paths: &[String], progress: &ScanProgre
         })
         .collect();
     let emit = std::sync::Arc::new(emit);
-    emit(ReviewEvent::Listed(candidates));
+    emit(ReviewEvent::Listed(candidates, Box::new(input.listed.snapshot())));
     if let Some(probe) = input.probe.take() {
         let updates = emit.clone();
         input.probe = Some(std::sync::Arc::new(move |path| {
@@ -429,13 +474,34 @@ pub fn review_with(mut input: ScanInput, paths: &[String], progress: &ScanProgre
     out.truncated = expansion.truncated;
     out.unreadable = expansion.unreadable;
     out.unsupported = expansion.unsupported;
-    emit(ReviewEvent::Complete(out));
+    emit(ReviewEvent::Complete(Box::new(out)));
 }
 
 /// [`scan_with`] for files that were found already (`paths` expanded, [`expand`]).
 pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &ScanProgress) -> ScanOutput {
     use std::sync::atomic::Ordering::Relaxed;
-    let by_path = library_files(&input.library, &files);
+    let mut by_path = library_files(&input.library, &files);
+    // a browsed file that was replaced since is not the one its record describes: it is read again like a new file
+    // (the record's stored content, kept from the browse, would give the wrong answer against the library), and
+    // its candidate still names the record and says it was only browsed, unless the library has that content.
+    // Their sizes are looked at together; ✕ while that goes on leaves the files not reached to be read (and so
+    // reported as not probed) like the ones after them, never vouched for as the record's own.
+    let mut replaced: HashMap<PathBuf, PhotoId> = HashMap::new();
+    let browsed: Vec<(&str, u64)> =
+        files.iter().filter_map(|f| by_path.get(Path::new(f)).filter(|(_, c, _)| c.local).map(|(_, c, _)| (f.as_str(), c.file_size))).collect();
+    for ((f, _), checked) in browsed.iter().zip(browsed_files_changed(&browsed, &progress.cancel)) {
+        match checked {
+            BrowsedFile::Unchanged => {}
+            BrowsedFile::Changed => {
+                if let Some((id, ..)) = by_path.remove(Path::new(f)) {
+                    replaced.insert(PathBuf::from(f), id);
+                }
+            }
+            BrowsedFile::Unchecked => {
+                by_path.remove(Path::new(f));
+            }
+        }
+    }
     let todo: Vec<String> = files.iter().filter(|f| !by_path.contains_key(Path::new(f))).cloned().collect();
     progress.total.store(todo.len(), Relaxed);
     // probes from a preceding `scan` are reused when the file is unchanged (same size); a file that
@@ -459,15 +525,39 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
     crate::memory::release();
     let mut probes: HashMap<String, Result<ProbeInfo, String>> = todo.into_iter().zip(probed).collect();
     // (who in the library has a content that was probed: asked once the probes are in)
-    let probed_hashes = probes.values().filter_map(|r| r.as_ref().ok()).filter_map(|info| info.content_hash.as_deref());
+    let probed_hashes = probes
+        .values()
+        .filter_map(|r| r.as_ref().ok())
+        .filter_map(|info| info.content_hash.as_deref())
+        // (and the browsed files the library has by path: they are offered unless it has the content too)
+        .chain(by_path.values().filter(|(_, c, _)| c.local).filter_map(|(_, _, h)| h.as_deref()));
     let mut seen_hash: HashMap<String, Option<u64>> =
         library_hashes(&input.library, probed_hashes).into_iter().map(|(h, id)| (h, Some(id.0))).collect();
     let mut out = Vec::with_capacity(files.len());
     let mut kept = HashMap::new();
+    // (a content's browsed first copy: its path, until the first file of its own with that content stands in for it)
+    let mut browsed_first: HashMap<String, String> = HashMap::new();
     for f in files {
-        if let Some((_, c)) = by_path.get(Path::new(&f)) {
+        if let Some((_, c, hash)) = by_path.get(Path::new(&f)) {
             let mut c = c.clone();
             c.name = Path::new(&f).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| f.clone());
+            // a browsed file the library has the content of (or an earlier file here promotes) is a duplicate
+            if c.local
+                && let Some(h) = hash
+            {
+                match seen_hash.get(h) {
+                    Some(existing) => {
+                        c.duplicate = Some("content".into());
+                        c.existing = *existing;
+                    }
+                    None => {
+                        // (the library doesn't have it: a browsed record isn't a library photo, and
+                        // the import looks the library up when it runs)
+                        seen_hash.insert(h.clone(), None);
+                        browsed_first.insert(h.clone(), f.clone());
+                    }
+                }
+            }
             out.push(c);
             continue;
         }
@@ -486,14 +576,28 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
                         Some(existing) => {
                             c.duplicate = Some("content".into());
                             c.existing = *existing;
+                            // (the first copy of a browsed photo that is a file of its own stands in for it when
+                            // copying leaves the browsed one out: said once per content; a browsed file doesn't)
+                            if existing.is_none() && !replaced.contains_key(Path::new(&f)) {
+                                c.browsed_twin = browsed_first.remove(h);
+                            }
                         }
                         None => {
                             seen_hash.insert(h.clone(), None);
                         }
                     }
                 }
-                // Keep review metadata, but only complete headers with an exact content hash
-                // may bypass final validation. Bounded prefixes are explicitly incomplete.
+                if let Some(id) = replaced.get(Path::new(&f)) {
+                    // still the browsed record's file, as for one that is as browsed: Copy and Move leave it out, and the
+                    // first twin of its own stands in for it there
+                    c.local = true;
+                    if c.duplicate.is_none() {
+                        c.existing = Some(id.0);
+                        if let Some(h) = &info.content_hash {
+                            browsed_first.insert(h.clone(), f.clone());
+                        }
+                    }
+                }
                 kept.insert(f, info);
             }
             Some(Err(e)) => c.error = Some(e),
@@ -502,5 +606,5 @@ pub(crate) fn scan_files(mut input: ScanInput, files: Vec<String>, progress: &Sc
         out.push(c);
     }
     // (the walks' diagnostics are [`scan_with`]'s: these files were found already)
-    ScanOutput { candidates: out, probes: kept, truncated: false, unreadable: 0, unsupported: 0 }
+    ScanOutput { candidates: out, probes: kept, truncated: false, unreadable: 0, unsupported: 0, listed: input.listed }
 }

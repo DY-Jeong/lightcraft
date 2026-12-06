@@ -25,10 +25,10 @@ pub struct ScanTask {
 /// What a scan's worker sends back. Every way it ends sends one, so the probes of earlier scans that
 /// [`ScanInput::new`] took from the session always go back to it (a later import doesn't read those files again).
 pub(crate) enum ScanEnd {
-    Listed(Vec<ImportCandidate>),
+    Listed(Vec<ImportCandidate>, Box<lightcraft_engine::import::ListedFolders>),
     Inspected(Box<(ImportCandidate, Option<lightcraft_engine::media::ProbeInfo>)>),
     /// The scan finished.
-    Done(ScanOutput),
+    Done(Box<ScanOutput>),
     /// Browsing stopped without a listing: the folder couldn't be listed (`failed`), or another folder was
     /// chosen. Never an empty listing, which the browse bookkeeping would take for every file gone.
     Stopped {
@@ -41,7 +41,7 @@ impl ScanEnd {
     /// The probes this end hands back to the session.
     fn into_probes(self) -> std::collections::HashMap<String, lightcraft_engine::media::ProbeInfo> {
         match self {
-            ScanEnd::Listed(_) | ScanEnd::Inspected(_) => Default::default(),
+            ScanEnd::Listed(..) | ScanEnd::Inspected(_) => Default::default(),
             ScanEnd::Done(out) => out.probes,
             ScanEnd::Stopped { probes, .. } => probes,
         }
@@ -86,7 +86,7 @@ fn collect_stopped(app: &mut LightcraftApp, ctx: &egui::Context) {
     let probes = &mut app.session.import_probes;
     let StoppingScans { pending, from, .. } = &mut app.scans_stopping;
     pending.retain(|(seq, rx)| match rx.try_recv() {
-        Ok(ScanEnd::Listed(_) | ScanEnd::Inspected(_)) => true,
+        Ok(ScanEnd::Listed(..) | ScanEnd::Inspected(_)) => true,
         Ok(end) => {
             for (k, v) in end.into_probes() {
                 let replace = match probes.get(&k) {
@@ -181,8 +181,8 @@ pub fn open(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value, String
                 ReviewEvent::Complete(out) => {
                     let _ = tx.send(ScanEnd::Done(out));
                 }
-                ReviewEvent::Listed(candidates) => {
-                    let _ = tx.send(ScanEnd::Listed(candidates));
+                ReviewEvent::Listed(candidates, listed) => {
+                    let _ = tx.send(ScanEnd::Listed(candidates, listed));
                 }
                 ReviewEvent::Inspected(update) => {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -279,13 +279,16 @@ pub fn browse(app: &mut LightcraftApp, path: &str, subfolders: Option<bool>) -> 
         let candidates =
             queue.iter().cloned().map(|path| lightcraft_engine::import::ImportCandidate { path, ..Default::default() }).chain(known).collect();
         // the probes of earlier scans go back to the session with the result, for the import that follows
-        let _ = tx.send(ScanEnd::Done(lightcraft_engine::import::ScanOutput {
+        // (a browse imports nothing from a review, so no folder listing goes with it)
+        let listed = lightcraft_engine::import::ListedFolders::default();
+        let _ = tx.send(ScanEnd::Done(Box::new(lightcraft_engine::import::ScanOutput {
             candidates,
             probes: input.take_probes(),
             truncated: false,
             unreadable: 0,
             unsupported: 0,
-        }));
+            listed,
+        })));
     };
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(job);
@@ -343,6 +346,14 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
         cancel_review(app);
         return false;
     }
+    if task.guard.is_cancelled() || task.progress.cancel.load(Ordering::Relaxed) {
+        if task.browse {
+            stop_scan(app);
+        } else {
+            clear_review(app);
+        }
+        return false;
+    }
     ctx.request_repaint_after(std::time::Duration::from_millis(100));
     // the worker resolved the browsed folder: the view takes its spelling (before its listing, sent after it)
     if let Some(root) = task.resolved.as_ref().and_then(|r| r.try_recv().ok())
@@ -355,15 +366,6 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
     let end = match task.rx.try_recv() {
         Ok(o) => o,
         Err(std::sync::mpsc::TryRecvError::Empty) => {
-            if task.guard.is_cancelled() {
-                // ✕: the worker stops at its next file; don't wait for it (a NAS read can take a while)
-                if task.browse {
-                    stop_scan(app);
-                } else {
-                    clear_review(app);
-                }
-                return false;
-            }
             let (total, done) = (task.progress.total.load(Ordering::Relaxed), task.progress.done.load(Ordering::Relaxed));
             task.guard.progress(done as u64, total as u64);
             // while the folders are listed the total isn't known: say what is happening instead
@@ -385,7 +387,7 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
         }
     };
     let end = match end {
-        ScanEnd::Listed(candidates) => {
+        ScanEnd::Listed(candidates, listing) => {
             let (copy, album, sources) = (task.copy, task.album, task.sources.clone());
             let trashed = candidates
                 .iter()
@@ -397,8 +399,7 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
             d.checked = listed.checked;
             d.enumerating = false;
             if copy {
-                d.copy = true;
-                d.move_files = false;
+                d.set_transfer(true, false);
             }
             d.album = album.or(d.album);
             d.sources = sources;
@@ -407,9 +408,10 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
             if let Some(task) = app.scan.as_mut() {
                 task.showing = true;
             }
+            app.review_pending_listed = Some(*listing);
             show_pending_review(app, ctx);
             ctx.request_repaint();
-            return false;
+            return true;
         }
         ScanEnd::Inspected(update) => {
             let (c, info) = *update;
@@ -428,8 +430,8 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
     let Some(task) = app.scan.take() else { return false };
     let cancelled = task.progress.cancel.load(Ordering::Relaxed);
     let out = match end {
-        ScanEnd::Listed(_) | ScanEnd::Inspected(_) => return true,
-        ScanEnd::Done(out) => out,
+        ScanEnd::Listed(..) | ScanEnd::Inspected(_) => return true,
+        ScanEnd::Done(out) => *out,
         ScanEnd::Stopped { probes, failed } => {
             app.session.import_probes.extend(probes);
             if failed && !cancelled {
@@ -459,7 +461,7 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
         }
         // what the library doesn't know yet joins the Local view
         let queue: Vec<String> =
-            out.candidates.iter().filter(|c| c.duplicate != Some("path".into()) && c.error.is_none()).map(|c| c.path.clone()).collect();
+            out.candidates.iter().filter(|c| c.duplicate != Some("path".into()) && !c.local && c.error.is_none()).map(|c| c.path.clone()).collect();
         if !queue.is_empty() {
             let undo0 = app.session.undo.len();
             let total = queue.len();
@@ -481,6 +483,11 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
         return false;
     }
     if task.showing {
+        if app.review_pending.is_some() {
+            app.review_pending_listed = Some(out.listed);
+        } else {
+            app.review_listed = Some(out.listed);
+        }
         if let Some(d) = review_mut(app) {
             (d.scan_limited, d.unreadable, d.unsupported) = (out.truncated, out.unreadable, out.unsupported);
         }
@@ -506,14 +513,14 @@ fn poll_scan_once(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
     d.set_trashed(trashed);
     d.restore_settings(&app.session);
     if task.copy {
-        d.copy = true;
-        d.move_files = false;
+        d.set_transfer(true, false);
     }
     // only an album the review offers (it may have been deleted while the scan ran)
     d.album =
         task.album.or(d.album).filter(|id| app.session.catalog.album(lightcraft_catalog::AlbumId(*id)).is_some_and(|a| !a.folder && !a.is_smart()));
     d.sources = task.sources;
     d.library = Some(app.session.library_generation());
+    app.review_pending_listed = Some(out.listed);
     app.review_pending = Some(crate::state::Dialog::Import { opts: Box::new(d) });
     show_pending_review(app, ctx);
     false
@@ -530,6 +537,8 @@ pub fn cancel_review(app: &mut LightcraftApp) {
 fn clear_review(app: &mut LightcraftApp) {
     cancel_review(app);
     app.review_pending = None;
+    app.review_pending_listed = None;
+    app.review_listed = None;
     if matches!(app.ui.dialog, Some(crate::state::Dialog::Import { .. })) {
         app.ui.dialog = None;
     }
@@ -540,12 +549,13 @@ fn update_candidate(d: &mut ImportDialog, c: ImportCandidate, trashed: bool) {
     if let Some(value) = d.trashed.get_mut(i) {
         *value = trashed;
     }
-    let selectable = c.error.is_none() && (c.duplicate.is_none() || d.is_trashed(i));
-    if !selectable && let Some(checked) = d.checked.get_mut(i) {
-        *checked = false;
-    }
     if let Some(old) = d.candidates.get_mut(i) {
         *old = c;
+    }
+    if !d.importable(i)
+        && let Some(checked) = d.checked.get_mut(i)
+    {
+        *checked = false;
     }
 }
 
@@ -567,6 +577,7 @@ fn show_pending_review(app: &mut LightcraftApp, ctx: &egui::Context) {
         && !opts.in_library(app)
     {
         app.review_pending = None;
+        app.review_pending_listed = None;
         cancel_review(app);
         return;
     }
@@ -575,6 +586,7 @@ fn show_pending_review(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     if app.ui.dialog.is_none() {
         app.ui.dialog = app.review_pending.take();
+        app.review_listed = app.review_pending_listed.take();
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
