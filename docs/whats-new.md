@@ -9,6 +9,13 @@
 
 ## Unreleased
 
+### Adaptive presets
+- Presets has a new **Adaptive** group. Each preset adds one mask that is worked out again on every photo you apply it
+  to, so applying it to a whole shoot gives each photo its own mask: **Brighten Subject**, **Darken Background** and
+  **Deepen Sky** work on any photo; **Whiten Teeth**, **Smooth Skin** and **Enhance Hair** use the people mattes iPhone
+  ProRAW photos carry, and change nothing on a photo without them (Masking says so). Adjust or remove the mask in
+  Masking like any other.
+
 ### Skip the update check at startup
 - In Stable, turn off **Check for updates at start** under Settings ▸ General ▸ Startup. Use
   `--no-update-check` to skip it for one launch. **Help ▸ Check for Updates…** still checks on request.
