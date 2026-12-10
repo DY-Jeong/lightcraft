@@ -2797,5 +2797,9 @@
   "Export time (HHMM)": "Giờ xuất (HHMM)",
   "Insert variable": "Chèn biến",
   "Insert…": "Chèn…",
-  "none  ({album}, {date}, {hour})": "không có  ({album}, {date}, {hour})"
+  "none  ({album}, {date}, {hour})": "không có  ({album}, {date}, {hour})",
+  "Stopped at the scan limit: there may be more photos": "Đã dừng ở giới hạn quét: có thể còn ảnh khác",
+  "Copy Mask": "Sao chép mặt nạ",
+  "Paste Mask": "Dán mặt nạ",
+  "Mask copied": "Đã sao chép mặt nạ"
 }

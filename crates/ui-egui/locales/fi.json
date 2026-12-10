@@ -2471,5 +2471,9 @@
   "Export time (HHMM)": "Vientiaika (HHMM)",
   "Insert variable": "Lisää muuttuja",
   "Insert…": "Lisää…",
-  "none  ({album}, {date}, {hour})": "ei mitään  ({album}, {date}, {hour})"
+  "none  ({album}, {date}, {hour})": "ei mitään  ({album}, {date}, {hour})",
+  "Stopped at the scan limit: there may be more photos": "Skannauksen raja saavutettiin: valokuvia voi olla lisää",
+  "Copy Mask": "Kopioi maski",
+  "Paste Mask": "Liitä maski",
+  "Mask copied": "Maski kopioitu"
 }

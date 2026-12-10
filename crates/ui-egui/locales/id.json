@@ -2485,5 +2485,9 @@
   "Export time (HHMM)": "Waktu ekspor (HHMM)",
   "Insert variable": "Sisipkan variabel",
   "Insert…": "Sisipkan…",
-  "none  ({album}, {date}, {hour})": "tidak ada  ({album}, {date}, {hour})"
+  "none  ({album}, {date}, {hour})": "tidak ada  ({album}, {date}, {hour})",
+  "Stopped at the scan limit: there may be more photos": "Berhenti pada batas pemindaian: mungkin masih ada foto",
+  "Copy Mask": "Salin Masker",
+  "Paste Mask": "Tempel Masker",
+  "Mask copied": "Masker disalin"
 }

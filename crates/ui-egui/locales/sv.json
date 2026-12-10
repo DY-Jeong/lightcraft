@@ -3901,5 +3901,9 @@
   "Export time (HHMM)": "Exporttid (HHMM)",
   "Insert variable": "Infoga variabel",
   "Insert…": "Infoga…",
-  "none  ({album}, {date}, {hour})": "ingen  ({album}, {date}, {hour})"
+  "none  ({album}, {date}, {hour})": "ingen  ({album}, {date}, {hour})",
+  "Stopped at the scan limit: there may be more photos": "Stoppade vid skanningsgränsen: det kan finnas fler foton",
+  "Copy Mask": "Kopiera mask",
+  "Paste Mask": "Klistra in mask",
+  "Mask copied": "Masken kopierades"
 }

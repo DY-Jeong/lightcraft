@@ -2442,5 +2442,8 @@
   "Export time (HHMM)": "Czas eksportu (HHMM)",
   "Insert variable": "Wstaw zmienną",
   "Insert…": "Wstaw…",
-  "none  ({album}, {date}, {hour})": "brak  ({album}, {date}, {hour})"
+  "none  ({album}, {date}, {hour})": "brak  ({album}, {date}, {hour})",
+  "Copy Mask": "Kopiuj maskę",
+  "Paste Mask": "Wklej maskę",
+  "Mask copied": "Skopiowano maskę"
 }

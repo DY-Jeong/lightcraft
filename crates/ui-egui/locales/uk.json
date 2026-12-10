@@ -2513,5 +2513,8 @@
   "Export time (HHMM)": "Час експорту (HHMM)",
   "Insert variable": "Вставити змінну",
   "Insert…": "Вставити…",
-  "none  ({album}, {date}, {hour})": "немає  ({album}, {date}, {hour})"
+  "none  ({album}, {date}, {hour})": "немає  ({album}, {date}, {hour})",
+  "Copy Mask": "Копіювати маску",
+  "Paste Mask": "Вставити маску",
+  "Mask copied": "Маску скопійовано"
 }

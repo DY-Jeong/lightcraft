@@ -2517,5 +2517,8 @@
   "Export time (HHMM)": "匯出時間 (HHMM)",
   "Insert variable": "插入變數",
   "Insert…": "插入…",
-  "none  ({album}, {date}, {hour})": "無  ({album}, {date}, {hour})"
+  "none  ({album}, {date}, {hour})": "無  ({album}, {date}, {hour})",
+  "Copy Mask": "拷貝遮色片",
+  "Paste Mask": "貼上遮色片",
+  "Mask copied": "已拷貝遮色片"
 }

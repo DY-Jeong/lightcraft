@@ -2516,5 +2516,8 @@
   "Export time (HHMM)": "导出时间 (HHMM)",
   "Insert variable": "插入变量",
   "Insert…": "插入…",
-  "none  ({album}, {date}, {hour})": "无  ({album}, {date}, {hour})"
+  "none  ({album}, {date}, {hour})": "无  ({album}, {date}, {hour})",
+  "Copy Mask": "拷贝蒙版",
+  "Paste Mask": "粘贴蒙版",
+  "Mask copied": "已拷贝蒙版"
 }
