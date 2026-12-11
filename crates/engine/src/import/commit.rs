@@ -158,7 +158,8 @@ fn run_transfer(t: Transfer, file_bytes: Option<&crate::merge::ByteReader>, canc
         How::Copy { name } => match match staged.as_ref() {
             Some(stage) => {
                 let own = Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
-                crate::import_move::place(&stage.path, &dir, name.as_deref().unwrap_or(&own))
+                // A temporary copy never owns a stem sidecar in its staging directory.
+                crate::import_move::place(&stage.path, &dir, name.as_deref().unwrap_or(&own), false)
                     .map(|p| p.dst.to_string_lossy().to_string())
                     .map_err(|e| format!("{e} (the original is untouched)"))
             }
