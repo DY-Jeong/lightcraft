@@ -79,7 +79,7 @@ impl ListedFolders {
                     xmp = None;
                 }
             }
-            if kind == EntryKind::File && crate::import::is_supported(Path::new(name)) {
+            if matches!(kind, EntryKind::File(_)) && crate::import::is_supported(Path::new(name)) {
                 listed.files.insert(name.to_string());
             }
         }

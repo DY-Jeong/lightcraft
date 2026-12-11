@@ -68,6 +68,7 @@ impl Default for MediaCache {
             file_hasher: None,
             file_header_probe: None,
             preview_loader: None,
+            online_only: crate::cloud_files::path_is_placeholder,
             file_bytes: None,
             smart_dir: None,
             availability: Default::default(),

@@ -114,6 +114,8 @@ Ranked toward beta; detail in [docs/roadmap.md](docs/roadmap.md), gaps in [docs/
 
 ## Progress log
 
+- 2026-11-08: The catalog loader refuses a library with an unknown layout before anything is written (#3962): an unrecognized top-level key in `catalog.snap` (named in the error) or a `segments/` folder beside it now gets the "written by a newer version" refusal, at the current format and the previous one, instead of opening as an empty catalog and being overwritten on save. The `segments/` folder is refused with no `catalog.snap` present too, where a new empty snapshot would otherwise be written beside it, and a store that can't tell whether the folder is there stops the open with that error.
+
 - 2026-11-07: Compressed ORF support withdrawn pending provenance review; uncompressed support remains. Regenerated camera coverage: 557 verified, 665 unverified, 187 preview-only and 37 unsupported; 94% use-weighted coverage. See [ORF status](docs/orf-compression.md).
 
 - 2026-11-04: Compressed ORF support was introduced in #3775; subsequently withdrawn pending provenance review. Earlier clean-room and verification claims are withdrawn; compressed files use embedded previews when available.
@@ -203,6 +205,7 @@ Ranked toward beta; detail in [docs/roadmap.md](docs/roadmap.md), gaps in [docs/
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-08 | patch | Catalog loader refuses an unknown layout (unrecognized `catalog.snap` key or a `segments/` folder) before any write, #3962; headline numbers unchanged |
 | 2026-10-30 | patch | LR-IMP-ADD-DIALOG: merge storytold 445dd310 by feature. Replace the local Windows file-identity implementation and dependency with upstream strict identity checks; use upstream dialog, import/export summary, sidebar, top-bar and shortcut helpers instead of duplicate bodies. Retain Korean localization and progressive review only as extensions to those shared implementations. Feature statuses and readiness unchanged. |
 | 2026-10-27 | patch | LR-IMP-ADD-DIALOG: integrate origin/main 662df66f using its module layout, docking and queued-drop behavior; preserve Korean UI, progressive import review, exact confirmation and saved import options. Empty or failed scans release the review; Reference view uses a bundled-font menu separator. Feature statuses and readiness estimates unchanged. |
 | 2026-10-26 | patch | LR-BEHAV-LOCALIZE: integrate storytold 387bed19 with Korean UI and upstream NanumGothic; current upstream release notes retained; LR-IMP-ADD-DIALOG preserves progressive review with dialog/library guards. Readiness estimates and feature statuses unchanged. |

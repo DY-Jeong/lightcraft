@@ -89,7 +89,9 @@ impl Session {
             }
             let ops: Vec<_> = targets.into_iter().filter_map(|(id, d)| self.develop_op(id, d, label)).collect();
             let changed = ops.len();
-            self.commit(label, Op::Batch { ops })?;
+            if changed > 0 {
+                self.commit(label, Op::Batch { ops })?;
+            }
             return Ok(json!({"changed": changed}));
         }
         self.segmenter.require_model()?;
