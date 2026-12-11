@@ -43,6 +43,7 @@ pub mod motion;
 pub mod panels;
 pub mod pick;
 pub mod recheck;
+mod recycle;
 pub mod region;
 pub mod reload;
 pub mod render;
@@ -650,6 +651,7 @@ pub fn split_presets(dropped: Vec<String>) -> (Vec<String>, Vec<String>) {
 /// Results recomputed only when the catalog (or their inputs) change.
 #[derive(Default)]
 pub struct Caches {
+    pub(crate) delete_plan: Option<crate::recycle::DeletePlan>,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
     /// The Bursts panel's bursts, by the view's generation.
     bursts: Option<(u64, panels::bursts::Shown)>,

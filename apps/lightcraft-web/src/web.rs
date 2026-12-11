@@ -252,6 +252,7 @@ fn services(
     };
     Services {
         local_places: None,
+        recycle_original: None,
         picker: None,
         pick_display_profile: None,
         screen_profile: None,

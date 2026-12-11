@@ -1123,7 +1123,7 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
             }
             closed = true;
         }
-        Err(e) if matches!(dlg, Dialog::MovePhotos { .. }) => {
+        Err(e) if matches!(dlg, Dialog::MovePhotos { .. } | Dialog::ConfirmDelete { .. }) => {
             app.toast(ctx, e);
             closed = true;
         }
@@ -2339,7 +2339,16 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
             let what =
                 if *count == 1 { crate::i18n::tr("this photo").to_string() } else { crate::i18n::tr_format!("these {count} photos", count = count) };
             ui.label(crate::i18n::tr_format!("Move {what} to Recently Deleted?", what = what));
-            ui.label(egui::RichText::new(crate::i18n::tr("They can be restored from Recently Deleted until it is emptied.")).color(t.text_dim));
+            let mut help = "They can be restored from Recently Deleted until it is emptied.";
+            if let Some(plan) = &mut app.caches.delete_plan
+                && plan.offer_recycling
+            {
+                dialog_check(ui, "check:recycleOriginals", crate::recycle::LABEL, &mut plan.checked);
+                if plan.checked {
+                    help = "To restore these photos, restore the originals from the Windows Recycle Bin first.";
+                }
+            }
+            ui.label(egui::RichText::new(crate::i18n::tr(help)).color(t.text_dim));
         }
         Dialog::MovePhotos { .. } => move_photos_body(ui, t, dlg),
         d @ Dialog::SynchronizeFolder { .. } => crate::sync::body(app, ui, d),

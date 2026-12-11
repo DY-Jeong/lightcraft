@@ -42,6 +42,8 @@ mod logging;
 mod native_menu;
 #[cfg(any(target_os = "linux", windows))]
 mod profile_file;
+#[cfg(windows)]
+mod recycle;
 #[cfg(target_os = "macos")]
 mod reduce_motion;
 #[cfg(target_os = "macos")]
