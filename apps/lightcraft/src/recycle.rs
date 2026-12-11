@@ -22,16 +22,22 @@ fn recycle(path: &str) -> w::AnyResult<()> {
     let item = w::SHCreateItemFromParsingName::<w::IShellItem>(path, None::<&w::IBindCtx>)?;
     let sink = w::IFileOperationProgressSink::new_impl();
     sink.PreDeleteItem(|flags, _| if flags.has(co::TSF::DELETE_RECYCLE_IF_POSSIBLE) { Ok(()) } else { Err(co::HRESULT::E_ABORT.into()) });
-    let recycled = Rc::new(Cell::new(false));
-    let observed = Rc::clone(&recycled);
-    sink.PostDeleteItem(move |_, _, hr, created| {
-        observed.set(hr == co::HRESULT::S_OK && !created.ptr().is_null());
+    let status = Rc::new(Cell::new(None));
+    let observed = Rc::clone(&status);
+    // The shell can return a success status without a new IShellItem, even when the file is in the bin.
+    sink.PostDeleteItem(move |_, _, hr, _| {
+        observed.set(Some(hr));
         Ok(())
     });
     op.SetOperationFlags(co::FOF::ALLOWUNDO | co::FOF::NO_UI | co::FOF::NO_CONNECTED_ELEMENTS | co::FOF::NORECURSION)?;
     op.DeleteItem(&item, Some(&sink))?;
     op.PerformOperations()?;
-    if op.GetAnyOperationsAborted()? || !recycled.get() || file.try_exists()? {
+    if let Some(hr) = status.get()
+        && (hr.raw() as i32) < 0
+    {
+        return Err(hr.into());
+    }
+    if op.GetAnyOperationsAborted()? || status.get().is_none() || file.try_exists()? {
         return Err("Windows could not move this file to the Recycle Bin".into());
     }
     Ok(())
